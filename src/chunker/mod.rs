@@ -13,8 +13,8 @@
 //! into pieces close to `target_duration` (never longer than
 //! `max_duration`), and short tails are merged into the previous piece.
 //! Every chunk gets energy, speech ratio, SNR (when a noise baseline is
-//! available), and a copy of the neighbouring samples in `overlap_prev` /
-//! `overlap_next` for models that need context across boundaries.
+//! available), and a copy of the end of the previous chunk in
+//! `overlap_prev` for models that need context across boundaries.
 //!
 //! ```
 //! use speech_prep::time::{AudioDuration, AudioTimestamp};
@@ -34,8 +34,8 @@
 //!
 //! let chunks = chunker.chunk(&audio, 16_000, &[speech])?;
 //! assert_eq!(chunks.len(), 2);
-//! assert!(chunks[0].overlap_next.is_some());
-//! assert!(chunks[1].overlap_prev.is_some());
+//! assert!(chunks[0].overlap_prev.is_none());
+//! assert_eq!(chunks[1].overlap_ms, 50);
 //! # Ok(())
 //! # }
 //! ```
@@ -110,6 +110,14 @@ impl Chunker {
         if sample_rate == 0 {
             return Err(Error::InvalidInput("sample_rate must be > 0".into()));
         }
+        // A struct-literal `ChunkerConfig` skips `ChunkerConfig::new`; a
+        // sub-millisecond target would divide by zero below or, clamped, cut
+        // the audio into one-sample chunks.
+        if self.config.target_duration.as_millis() == 0 {
+            return Err(Error::Configuration(
+                "target_duration must be at least 1 ms".into(),
+            ));
+        }
         if audio.is_empty() {
             return Err(Error::InvalidInput("audio buffer is empty".into()));
         }
@@ -136,9 +144,8 @@ impl Chunker {
         let noise_baseline =
             Self::compute_noise_baseline(audio, sample_rate, &segments, audio_start);
 
-        let estimated_chunks =
-            (total_duration.as_millis() / self.config.target_duration.as_millis()).max(1) as usize
-                + 1;
+        let target_ms = self.config.target_duration.as_millis();
+        let estimated_chunks = (total_duration.as_millis() / target_ms).max(1) as usize + 1;
         let mut chunks = Vec::with_capacity(estimated_chunks);
 
         if segments.is_empty() {

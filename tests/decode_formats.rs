@@ -82,9 +82,55 @@ fn adpcm_in_wav() {
 }
 
 #[test]
-fn opus_is_reported_as_unsupported() {
+#[cfg(not(feature = "opus"))]
+fn opus_needs_the_feature() {
     let err = AudioFormatConverter::convert_file(fixture("tone.opus")).unwrap_err();
-    assert!(matches!(err, Error::Unsupported(_)), "{err:?}");
+    assert!(
+        matches!(err, Error::Unsupported(ref msg) if msg.contains("opus")),
+        "{err:?}"
+    );
+}
+
+#[test]
+#[cfg(feature = "opus")]
+fn opus_in_ogg() {
+    // Opus always decodes at 48 kHz, whatever the encoder input rate was.
+    let audio = AudioFormatConverter::convert_file(fixture("tone.opus")).unwrap();
+    assert_eq!(audio.metadata.original_format, AudioFormat::Opus);
+    assert_eq!(audio.metadata.original_sample_rate, 48_000);
+    assert_eq!(audio.metadata.original_channels, 2);
+    assert!((0.45..0.6).contains(&audio.duration_sec()));
+    assert!(!audio.is_silent());
+}
+
+#[test]
+#[cfg(feature = "opus")]
+fn opus_in_webm() {
+    let audio = AudioFormatConverter::convert_file(fixture("tone-opus.webm")).unwrap();
+    assert_eq!(audio.metadata.original_format, AudioFormat::Opus);
+    assert_eq!(audio.metadata.original_channels, 1);
+    assert!((0.18..0.3).contains(&audio.duration_sec()));
+    assert!(!audio.is_silent());
+}
+
+#[test]
+fn truncated_stream_is_an_error_not_partial_audio() {
+    // A FLAC cut mid-stream. Symphonia reports an unexpected EOF; the decoder
+    // must reject it rather than return the partial audio decoded so far.
+    let err = AudioFormatConverter::convert_file(fixture("tone-truncated.flac")).unwrap_err();
+    assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
+}
+
+#[test]
+fn decompression_bomb_is_rejected() {
+    // ~13 min of 48 kHz stereo silence: ~136 KB compressed, ~75M interleaved
+    // samples decoded, past the decoder's sample cap. Must error, not buffer
+    // gigabytes.
+    let err = AudioFormatConverter::convert_file(fixture("tone-bomb.flac")).unwrap_err();
+    assert!(
+        matches!(&err, Error::InvalidInput(m) if m.contains("sample limit")),
+        "{err:?}"
+    );
 }
 
 #[test]

@@ -71,7 +71,7 @@ fn main() -> speech_prep::Result<()> {
 | Module | What it does |
 |--------|--------------|
 | `converter` | Decode, downmix, and resample to 16 kHz mono `f32` |
-| `vad` | Voice activity detection from frame energy and spectral flux, with adaptive thresholds |
+| `vad` | Voice activity detection from frame energy against a tracked noise floor |
 | `chunker` | Split audio into ~500 ms chunks aligned to speech, with overlap context |
 | `preprocessing` | DC removal, Butterworth high-pass, spectral-subtraction denoising, RMS normalization, quality metrics |
 | `pipeline` | All of the above, streaming |
@@ -80,14 +80,22 @@ fn main() -> speech_prep::Result<()> {
 
 | Codec | Containers | Decoded |
 |-------|------------|:-------:|
-| PCM (integer, float, mu-law, A-law) | WAV, AIFF, CAF | yes |
+| PCM (integer, float) | WAV, AIFF, CAF | yes |
+| PCM (mu-law, A-law) | WAV, AIFF | yes |
 | ADPCM (Microsoft, IMA) | WAV | yes |
 | FLAC | FLAC, Ogg | yes |
 | ALAC | MP4/M4A, CAF | yes |
 | MP3 | MP3 | yes |
 | AAC-LC | MP4/M4A | yes |
 | Vorbis | Ogg, WebM | yes |
-| Opus | Ogg, WebM | no: detected, then rejected with `Error::Unsupported` |
+| Opus | Ogg, WebM | with the `opus` feature |
+
+Opus support is opt-in because its pure-Rust decoder adds about 20
+dependencies and needs Rust 1.95:
+
+```toml
+speech-prep = { version = "0.2", features = ["opus"] }
+```
 
 Decoding uses [Symphonia](https://github.com/pdeljanov/Symphonia). Any
 channel count is averaged to mono, and sample rates from 4 to 768 kHz are
@@ -95,12 +103,16 @@ accepted.
 
 ## Limitations
 
-- **Resampling** uses a windowed-sinc low-pass filter. Content between
-  7.2 and 8 kHz is rolled off and everything above 8 kHz is removed, so the
-  16 kHz output keeps the speech band but not the top of the spectrum.
+- **Resampling** uses a windowed-sinc low-pass filter. For inputs above 16 kHz,
+  the response is flat to about 6.6 kHz and rolls off from there
+  (about -3 dB at 7.1 kHz, -6 dB at 7.2 kHz), with everything near and above
+  the 8 kHz output Nyquist strongly attenuated. The 16 kHz output keeps the
+  speech band but not the top of the spectrum. Inputs already at 16 kHz
+  pass through without filtering. Lower-rate inputs are band-limited at
+  90% of their own Nyquist frequency.
 - **VAD** is signal-based. It is fast and needs no model, but it can trigger
   on non-speech sounds like music or typing. Tune it with `VadConfig`
-  (`activation_margin`, `min_speech_energy`, `hangover_frames`).
+  (`activation_ratio`, `hangover_frames`, `speech_padding`).
 - **Noise reduction** handles steady noise (fans, hum, hiss). It won't
   remove other voices, music, or reverb.
 - **The pipeline** runs at 16 kHz, and `process_bytes` decodes its whole
